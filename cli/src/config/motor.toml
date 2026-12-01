@@ -1,0 +1,3 @@
+[ui]
+editor = "/user/bin/red"
+pager = ["less", "-FR"]

@@ -28,6 +28,9 @@ tempfile = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
+[target.'cfg(target_os = "motor")'.dependencies]
+moto-rt = "0.17.6"
+
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }
 

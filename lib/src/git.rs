@@ -121,6 +121,8 @@ const UNBORN_ROOT_REF_NAME: &str = "refs/jj/root";
 /// commit with a conflict that isn't represented in the Git index.
 const INDEX_DUMMY_CONFLICT_FILE: &str = ".jj-do-not-resolve-this-conflict";
 
+type GitError = Box<dyn std::error::Error + Send + Sync>;
+
 #[derive(Clone, Debug)]
 pub struct GitSettings {
     pub abandon_unreachable_commits: bool,
@@ -178,7 +180,7 @@ pub enum GitRemoteNameError {
     #[error("Git remotes with slashes are incompatible with jj: {}", .0.as_symbol())]
     WithSlash(RemoteNameBuf),
     #[error("Invalid Git remote name")]
-    InvalidName(#[from] gix::Error),
+    InvalidName(#[from] gix::remote::name::Error),
 }
 
 fn validate_remote_name(name: &RemoteName) -> Result<(), GitRemoteNameError> {
@@ -248,8 +250,8 @@ pub(crate) struct RefSpec {
     forced: bool,
     // Source and destination may be fully-qualified ref name, glob pattern, or
     // object ID. The GitRefNameBuf type shouldn't be used.
-    source: Option<String>,
-    destination: String,
+    pub(crate) source: Option<String>,
+    pub(crate) destination: String,
 }
 
 impl RefSpec {
@@ -270,6 +272,7 @@ impl RefSpec {
         }
     }
 
+    #[cfg(any(test, not(target_os = "motor")))]
     pub(crate) fn to_git_format(&self) -> String {
         format!(
             "{}{}",
@@ -283,6 +286,7 @@ impl RefSpec {
     /// When independently setting --force-with-lease, having the
     /// leading flag overrides the lease, so we need to print it
     /// without it
+    #[cfg(any(test, not(target_os = "motor")))]
     pub(crate) fn to_git_format_not_forced(&self) -> String {
         if let Some(s) = &self.source {
             format!("{}:{}", s, self.destination)
@@ -296,7 +300,7 @@ impl RefSpec {
 #[derive(Debug)]
 #[repr(transparent)]
 pub(crate) struct NegativeRefSpec {
-    source: String,
+    pub(crate) source: String,
 }
 
 impl NegativeRefSpec {
@@ -306,6 +310,7 @@ impl NegativeRefSpec {
         }
     }
 
+    #[cfg(any(test, not(target_os = "motor")))]
     pub(crate) fn to_git_format(&self) -> String {
         format!("^{}", self.source)
     }
@@ -336,6 +341,7 @@ impl<'a> RefToPush<'a> {
         }
     }
 
+    #[cfg(any(test, not(target_os = "motor")))]
     pub(crate) fn to_git_lease(&self) -> String {
         format!(
             "{}:{}",
@@ -1316,10 +1322,10 @@ pub enum FailedRefExportReason {
     ModifiedInJjDeletedInGit,
     /// Failed to delete the ref from the Git repo
     #[error("Failed to delete")]
-    FailedToDelete(#[source] gix::Error),
+    FailedToDelete(#[source] GitError),
     /// Failed to set the ref in the Git repo
     #[error("Failed to set")]
-    FailedToSet(#[source] gix::Error),
+    FailedToSet(#[source] GitError),
 }
 
 /// Describes changes made by [`export_refs()`].
@@ -1481,7 +1487,7 @@ fn export_refs_to_git(
                 {
                     failed.push((
                         symbol.clone(),
-                        FailedRefExportReason::FailedToDelete(reason),
+                        FailedRefExportReason::FailedToDelete(reason.into()),
                     ));
                 } else {
                     mut_repo.set_git_ref_target(git_ref_name, RefTarget::absent());
@@ -1742,7 +1748,7 @@ fn delete_git_refs(
         };
         let git_ref = match git_repo.try_find_reference(git_ref_name.as_str()) {
             Err(err) => {
-                failed.push((symbol, FailedRefExportReason::FailedToDelete(err)));
+                failed.push((symbol, FailedRefExportReason::FailedToDelete(err.into())));
                 continue;
             }
             Ok(None) => {
@@ -1782,9 +1788,9 @@ fn create_git_ref(
     };
     let Some(git_ref) = git_repo
         .try_find_reference(git_ref_name.as_str())
-        .map_err(FailedRefExportReason::FailedToSet)?
+        .map_err(|err| FailedRefExportReason::FailedToSet(err.into()))?
     else {
-        return Err(FailedRefExportReason::FailedToSet(set_err));
+        return Err(FailedRefExportReason::FailedToSet(set_err.into()));
     };
     // The ref was added in jj and in git. We're good if and only if git
     // pointed it to our desired target.
@@ -1815,7 +1821,7 @@ fn move_git_ref(
     // The reference was probably updated in git
     let Some(git_ref) = git_repo
         .try_find_reference(git_ref_name.as_str())
-        .map_err(FailedRefExportReason::FailedToSet)?
+        .map_err(|err| FailedRefExportReason::FailedToSet(err.into()))?
     else {
         // The reference was deleted in git and moved in jj
         return Err(FailedRefExportReason::ModifiedInJjDeletedInGit);
@@ -1830,10 +1836,10 @@ fn move_git_ref(
             gix::refs::transaction::PreviousValue::MustExistAndMatch(git_ref.inner.target);
         git_repo
             .reference(git_ref_name.as_str(), new_oid, constraint, "export from jj")
-            .map_err(FailedRefExportReason::FailedToSet)?;
+            .map_err(|err| FailedRefExportReason::FailedToSet(err.into()))?;
         Ok(())
     } else {
-        Err(FailedRefExportReason::FailedToSet(set_err))
+        Err(FailedRefExportReason::FailedToSet(set_err.into()))
     }
 }
 
@@ -1856,7 +1862,7 @@ fn update_git_head(
     git_repo: &gix::Repository,
     expected_ref: gix::refs::transaction::PreviousValue,
     new_oid: Option<gix::ObjectId>,
-) -> gix::Result<()> {
+) -> Result<(), gix::reference::edit::Error> {
     let mut ref_edits = Vec::new();
     let new_target = if let Some(oid) = new_oid {
         gix::refs::Target::Object(oid)
@@ -1941,7 +1947,7 @@ pub fn create_worktree(
 
     let destination_is_populated = destination.exists()
         && !is_empty_dir(destination).map_err(GitCreateWorktreeError::Destination)?;
-    if destination_is_populated {
+    if destination_is_populated && !cfg!(target_os = "motor") {
         add_worktree_to_populated_dir(&git_ctx, destination, &branch_name)?;
     } else {
         git_ctx.spawn_worktree_add(destination, &branch_name)?;
@@ -2031,15 +2037,16 @@ pub fn unlink_worktree(
         return Ok(false);
     }
     let git_backend = get_git_backend(store)?;
-    // `git worktree remove` isn't used because it deletes the directory
-    // contents, and forgetting a workspace should preserve its files.
+    let git_ctx = GitSubprocessContext::from_git_backend(git_backend, subprocess_options);
+    #[cfg(target_os = "motor")]
+    let admin = git_ctx.motor_worktree_admin(worktree_path)?;
+    // Preserve the working directory and its contents when forgetting a workspace.
     std::fs::remove_file(&dot_git)
         .context(&dot_git)
         .map_err(GitUnlinkWorktreeError::RemoveGitLink)?;
-    // TODO: `git worktree prune` removes metadata for all worktrees whose
-    // working directories are missing, not just the one we removed. Ideally
-    // we'd target only the specific worktree.
-    let git_ctx = GitSubprocessContext::from_git_backend(git_backend, subprocess_options);
+    #[cfg(target_os = "motor")]
+    GitSubprocessContext::motor_prune_worktree(&admin, &dot_git)?;
+    #[cfg(not(target_os = "motor"))]
     git_ctx.spawn_worktree_prune()?;
     Ok(true)
 }
@@ -2051,7 +2058,7 @@ pub enum GitResetHeadError {
     #[error(transparent)]
     Git(Box<dyn std::error::Error + Send + Sync>),
     #[error("Failed to update Git HEAD ref")]
-    UpdateHeadRef(#[source] gix::Error),
+    UpdateHeadRef(#[source] Box<gix::reference::edit::Error>),
     #[error(transparent)]
     UnexpectedBackend(#[from] UnexpectedGitBackendError),
 }
@@ -2111,7 +2118,7 @@ pub async fn reset_head(
         };
         let new_oid = new_head_target.as_normal().map(owned_oid_from_commit_id);
         update_git_head(&git_repo, expected_ref, new_oid)
-            .map_err(GitResetHeadError::UpdateHeadRef)?;
+            .map_err(|err| GitResetHeadError::UpdateHeadRef(err.into()))?;
         mut_repo.set_git_head_target(workspace_name, new_head_target);
     }
 
@@ -2380,7 +2387,6 @@ fn lock_index(git_repo: &gix::Repository) -> Result<gix::lock::File, GitResetHea
         git_repo.index_path(),
         gix::lock::acquire::Fail::AfterDurationWithBackoff(INDEX_LOCK_TIMEOUT),
         None,
-        0,
     )
     .map_err(GitResetHeadError::from_git)
 }
@@ -2417,13 +2423,13 @@ pub fn open_index_or_empty(
 ) -> Result<gix::index::File, GitResetHeadError> {
     match git_repo.open_index() {
         Ok(index) => Ok(index),
-        Err(err)
-            if err
-                .downcast_any_ref::<gix::index::file::init::OpenError>()
-                .is_some_and(|err| {
-                    err.source.kind() == std::io::ErrorKind::NotFound
-                        && err.path == git_repo.index_path()
-                }) =>
+        Err(gix::worktree::open_index::Error::IndexFile(gix::index::file::init::Error::Io(
+            err,
+        ))) if err.kind() == std::io::ErrorKind::NotFound
+            && !git_repo
+                .index_path()
+                .try_exists()
+                .map_err(GitResetHeadError::from_git)? =>
         {
             Ok(gix::index::File::from_state(
                 gix::index::State::new(git_repo.object_hash()),
@@ -2531,7 +2537,7 @@ pub enum GitRemoteManagementError {
     #[error("Error saving Git configuration")]
     GitConfigSaveError(#[source] std::io::Error),
     #[error("Unexpected Git error when managing remotes")]
-    InternalGitError(#[from] gix::Error),
+    InternalGitError(#[from] GitError),
     #[error(transparent)]
     UnexpectedBackend(#[from] UnexpectedGitBackendError),
     #[error(transparent)]
@@ -2605,8 +2611,12 @@ fn save_remote(
     //
     // Note that this will produce useless empty sections if we ever
     // support remote configuration keys other than `fetch` and `url`.
-    config.new_section("remote", remote_name.as_str())?;
-    remote.save_as_to(remote_name.as_str(), config)?;
+    config
+        .new_section("remote", remote_name.as_str())
+        .map_err(|err| GitRemoteManagementError::InternalGitError(err.into()))?;
+    remote
+        .save_as_to(remote_name.as_str(), config)
+        .map_err(|err| GitRemoteManagementError::InternalGitError(err.into()))?;
     Ok(())
 }
 
@@ -2733,13 +2743,13 @@ pub fn try_find_active_remote<'a>(
 ) -> Result<Option<gix::Remote<'a>>, GitRemoteManagementError> {
     try_find_active_remote_inner(git_repo, name)
         .transpose()
-        .map_err(GitRemoteManagementError::InternalGitError)
+        .map_err(|err| GitRemoteManagementError::InternalGitError(err.into()))
 }
 
 fn try_find_active_remote_inner<'a>(
     git_repo: &'a gix::Repository,
     name: &RemoteName,
-) -> Option<gix::Result<gix::Remote<'a>>> {
+) -> Option<Result<gix::Remote<'a>, gix::remote::find::Error>> {
     // Since gix v0.86.0, try_find_remote() no longer filters out remotes
     // without configured URLs.
     git_repo
@@ -2770,7 +2780,8 @@ pub fn add_remote(
     }
 
     let mut remote = git_repo
-        .remote_at(url)?
+        .remote_at(url)
+        .map_err(|err| GitRemoteManagementError::InternalGitError(err.into()))?
         .with_refspecs(
             [default_fetch_refspec(remote_name).as_bytes()],
             gix::remote::Direction::Fetch,
@@ -2778,7 +2789,9 @@ pub fn add_remote(
         .expect("default refspec to be valid");
 
     if let Some(push_url) = push_url {
-        remote = remote.with_push_url(push_url)?;
+        remote = remote
+            .with_push_url(push_url)
+            .map_err(|err| GitRemoteManagementError::InternalGitError(err.into()))?;
     }
 
     let mut config = git_repo.config_snapshot().clone();
@@ -2816,7 +2829,10 @@ pub fn remove_remote(
     Ok(())
 }
 
-fn remove_remote_git_refs(git_repo: &mut gix::Repository, remote: &RemoteName) -> gix::Result<()> {
+fn remove_remote_git_refs(
+    git_repo: &mut gix::Repository,
+    remote: &RemoteName,
+) -> Result<(), GitError> {
     let bookmark_prefix = format!(
         "{REMOTE_BOOKMARK_REF_NAMESPACE}{remote}/",
         remote = remote.as_str()
@@ -2917,7 +2933,7 @@ fn rename_remote_git_refs(
     git_repo: &mut gix::Repository,
     old_remote_name: &RemoteName,
     new_remote_name: &RemoteName,
-) -> gix::Result<()> {
+) -> Result<(), GitError> {
     let to_prefixes = |namespace: &str| {
         (
             format!("{namespace}{remote}/", remote = old_remote_name.as_str()),
@@ -2995,14 +3011,19 @@ pub fn set_remote_urls(
             remote_name.to_owned(),
         ));
     };
-    let mut remote = result?;
+    let mut remote =
+        result.map_err(|err| GitRemoteManagementError::InternalGitError(err.into()))?;
 
     if let Some(url) = new_url {
-        remote = remote.with_url(url)?;
+        remote = remote
+            .with_url(url)
+            .map_err(|err| GitRemoteManagementError::InternalGitError(err.into()))?;
     }
 
     if let Some(url) = new_push_url {
-        remote = remote.with_push_url(url)?;
+        remote = remote
+            .with_push_url(url)
+            .map_err(|err| GitRemoteManagementError::InternalGitError(err.into()))?;
     }
 
     let mut config = git_repo.config_snapshot().clone();
@@ -3056,7 +3077,7 @@ pub enum GitFetchError {
     #[error("Failed to update refs: {}", .0.iter().map(|n| n.as_symbol()).join(", "))]
     RejectedUpdates(Vec<GitRefNameBuf>),
     #[error("Failed to prune stale refs")]
-    FailedToPrune(#[source] gix::Error),
+    FailedToPrune(#[source] GitError),
     #[error(transparent)]
     Subprocess(#[from] GitSubprocessError),
 }
@@ -3066,7 +3087,7 @@ pub enum GitDefaultRefspecError {
     #[error("No git remote named '{}'", .0.as_symbol())]
     NoSuchRemote(RemoteNameBuf),
     #[error("Invalid configuration for remote `{}`", .0.as_symbol())]
-    InvalidRemoteConfiguration(RemoteNameBuf, #[source] gix::Error),
+    InvalidRemoteConfiguration(RemoteNameBuf, #[source] Box<gix::remote::find::Error>),
 }
 
 struct FetchedRefs {
@@ -3303,7 +3324,7 @@ pub fn load_default_fetch_bookmarks(
     let remote = try_find_active_remote_inner(git_repo, remote_name)
         .ok_or_else(|| GitDefaultRefspecError::NoSuchRemote(remote_name.to_owned()))?
         .map_err(|e| {
-            GitDefaultRefspecError::InvalidRemoteConfiguration(remote_name.to_owned(), e)
+            GitDefaultRefspecError::InvalidRemoteConfiguration(remote_name.to_owned(), Box::new(e))
         })?;
 
     let remote_refspecs = remote.refspecs(gix::remote::Direction::Fetch);
@@ -3464,9 +3485,11 @@ impl<'a> GitFetch<'a> {
                 if let Some(git_ref) = self
                     .git_repo
                     .try_find_reference(&refspec.destination)
-                    .map_err(GitFetchError::FailedToPrune)?
+                    .map_err(|err| GitFetchError::FailedToPrune(err.into()))?
                 {
-                    git_ref.delete().map_err(GitFetchError::FailedToPrune)?;
+                    git_ref
+                        .delete()
+                        .map_err(|err| GitFetchError::FailedToPrune(err.into()))?;
                 }
             }
         };

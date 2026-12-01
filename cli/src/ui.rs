@@ -28,7 +28,9 @@ use std::mem;
 use std::process::Child;
 use std::process::ChildStdin;
 use std::process::Stdio;
+#[cfg(not(target_os = "motor"))]
 use std::thread;
+#[cfg(not(target_os = "motor"))]
 use std::thread::JoinHandle;
 
 use itertools::Itertools as _;
@@ -45,6 +47,7 @@ use crate::formatter::HeadingLabeledWriter;
 use crate::formatter::LabeledScope;
 use crate::formatter::PlainTextFormatter;
 
+#[cfg(not(target_os = "motor"))]
 const BUILTIN_PAGER_NAME: &str = ":builtin";
 
 enum UiOutput {
@@ -56,6 +59,7 @@ enum UiOutput {
         child: Child,
         child_stdin: ChildStdin,
     },
+    #[cfg(not(target_os = "motor"))]
     BuiltinPaged {
         out_wr: PipeWriter,
         err_wr: PipeWriter,
@@ -80,6 +84,7 @@ impl UiOutput {
         Ok(Self::Paged { child, child_stdin })
     }
 
+    #[cfg(not(target_os = "motor"))]
     fn new_builtin_paged(config: &StreampagerConfig) -> streampager::Result<Self> {
         let streampager_config = streampager::config::Config {
             wrapping_mode: config.wrapping.into(),
@@ -132,6 +137,7 @@ impl UiOutput {
                     .ok();
                 }
             }
+            #[cfg(not(target_os = "motor"))]
             Self::BuiltinPaged {
                 out_wr,
                 err_wr,
@@ -278,6 +284,7 @@ pub enum StreampagerAlternateScreenMode {
     QuitQuicklyOrClearOutput,
 }
 
+#[cfg(not(target_os = "motor"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
 #[serde(rename_all(deserialize = "kebab-case"))]
 enum StreampagerWrappingMode {
@@ -286,6 +293,7 @@ enum StreampagerWrappingMode {
     Anywhere,
 }
 
+#[cfg(not(target_os = "motor"))]
 impl From<StreampagerWrappingMode> for streampager::config::WrappingMode {
     fn from(val: StreampagerWrappingMode) -> Self {
         match val {
@@ -296,6 +304,7 @@ impl From<StreampagerWrappingMode> for streampager::config::WrappingMode {
     }
 }
 
+#[cfg(not(target_os = "motor"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
 #[serde(rename_all(deserialize = "kebab-case"))]
 struct StreampagerConfig {
@@ -307,6 +316,7 @@ struct StreampagerConfig {
     // of this writing, floating point numbers do not work with `--config`
 }
 
+#[cfg(not(target_os = "motor"))]
 impl StreampagerConfig {
     fn streampager_interface_mode(&self) -> streampager::config::InterfaceMode {
         use StreampagerAlternateScreenMode::*;
@@ -322,6 +332,7 @@ impl StreampagerConfig {
 
 enum PagerConfig {
     Disabled,
+    #[cfg(not(target_os = "motor"))]
     Builtin(StreampagerConfig),
     External(CommandNameAndArgs),
 }
@@ -332,11 +343,11 @@ impl PagerConfig {
             return Ok(Self::Disabled);
         }
         let args: CommandNameAndArgs = config.get("ui.pager")?;
+        #[cfg(not(target_os = "motor"))]
         if args.as_str() == Some(BUILTIN_PAGER_NAME) {
-            Ok(Self::Builtin(config.get("ui.streampager")?))
-        } else {
-            Ok(Self::External(args))
+            return Ok(Self::Builtin(config.get("ui.streampager")?));
         }
+        Ok(Self::External(args))
     }
 }
 
@@ -381,6 +392,7 @@ impl Ui {
             PagerConfig::Disabled => {
                 return;
             }
+            #[cfg(not(target_os = "motor"))]
             PagerConfig::Builtin(streampager_config) => {
                 UiOutput::new_builtin_paged(streampager_config)
                     .inspect_err(|err| {
@@ -404,6 +416,7 @@ impl Ui {
                             err = format_error_with_sources(err),
                         )
                         .ok();
+                        #[cfg(not(target_os = "motor"))]
                         writeln!(self.hint_default(), "Consider using the `:builtin` pager.").ok();
                     })
                     .ok()
@@ -430,6 +443,7 @@ impl Ui {
         match &self.output {
             UiOutput::Terminal { stdout, .. } => UiStdout::Terminal(stdout.lock()),
             UiOutput::Paged { child_stdin, .. } => UiStdout::Paged(child_stdin),
+            #[cfg(not(target_os = "motor"))]
             UiOutput::BuiltinPaged { out_wr, .. } => UiStdout::Builtin(out_wr),
             UiOutput::Null => UiStdout::Null(io::sink()),
         }
@@ -448,6 +462,7 @@ impl Ui {
         match &self.output {
             UiOutput::Terminal { stderr, .. } => UiStderr::Terminal(stderr.lock()),
             UiOutput::Paged { child_stdin, .. } => UiStderr::Paged(child_stdin),
+            #[cfg(not(target_os = "motor"))]
             UiOutput::BuiltinPaged { err_wr, .. } => UiStderr::Builtin(err_wr),
             UiOutput::Null => UiStderr::Null(io::sink()),
         }
@@ -463,6 +478,7 @@ impl Ui {
         match &self.output {
             UiOutput::Terminal { .. } => Ok(Stdio::inherit()),
             UiOutput::Paged { child_stdin, .. } => Ok(duplicate_child_stdin(child_stdin)?.into()),
+            #[cfg(not(target_os = "motor"))]
             UiOutput::BuiltinPaged { err_wr, .. } => Ok(err_wr.try_clone()?.into()),
             UiOutput::Null => Ok(Stdio::null()),
         }
@@ -476,6 +492,7 @@ impl Ui {
                 !self.quiet && self.progress_indicator && stderr.is_terminal()
             }
             UiOutput::Paged { .. } => false,
+            #[cfg(not(target_os = "motor"))]
             UiOutput::BuiltinPaged { .. } => false,
             UiOutput::Null => false,
         }
@@ -686,6 +703,9 @@ impl Ui {
                 "Cannot prompt for input since the output is not connected to a terminal",
             ));
         }
+        #[cfg(target_os = "motor")]
+        return motor_password(prompt);
+        #[cfg(not(target_os = "motor"))]
         rpassword::prompt_password(format!("{prompt}: "))
     }
 
@@ -755,7 +775,7 @@ impl Drop for OutputGuard {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "motor"))]
 fn duplicate_child_stdin(stdin: &ChildStdin) -> io::Result<std::os::fd::OwnedFd> {
     use std::os::fd::AsFd as _;
     stdin.as_fd().try_clone_to_owned()
@@ -776,5 +796,56 @@ fn term_width() -> Option<u16> {
         Some(cols)
     } else {
         crossterm::terminal::size().ok().map(|(cols, _)| cols)
+    }
+}
+
+#[cfg(target_os = "motor")]
+fn motor_password(prompt: &str) -> io::Result<String> {
+    use crossterm::event::Event;
+    use crossterm::event::KeyCode;
+    use crossterm::event::KeyEventKind;
+    use crossterm::event::KeyModifiers;
+    use crossterm::event::{self};
+    use crossterm::terminal;
+    if !io::stdin().is_terminal() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "password input requires a terminal",
+        ));
+    }
+    struct RestoreMode(bool);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            if self.0 {
+                drop(crossterm::terminal::disable_raw_mode());
+            }
+            drop(writeln!(io::stderr()));
+        }
+    }
+    let was_raw = terminal::is_raw_mode_enabled()?;
+    terminal::enable_raw_mode()?;
+    let _restore = RestoreMode(!was_raw);
+    write!(io::stderr(), "{prompt}: ")?;
+    io::stderr().flush()?;
+    let mut password = String::new();
+    loop {
+        let Event::Key(key) = event::read()? else {
+            continue;
+        };
+        if key.kind == KeyEventKind::Release {
+            continue;
+        }
+        match key.code {
+            KeyCode::Enter => return Ok(password),
+            KeyCode::Esc => return Err(io::ErrorKind::Interrupted.into()),
+            KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            KeyCode::Backspace => {
+                password.pop();
+            }
+            KeyCode::Char(c) if !c.is_control() => password.push(c),
+            _ => {}
+        }
     }
 }

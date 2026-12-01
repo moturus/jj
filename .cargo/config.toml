@@ -10,3 +10,10 @@ rustflags = [
     # with enough async futures that the default 1MiB stack will overflow.
     "-Clink-arg=/STACK:8388608" # 8MiB
 ]
+
+[target.x86_64-unknown-motor]
+rustflags = [
+    '--cfg=getrandom_backend="rdrand"',
+    "-Clink-self-contained=no",
+    "-Cdefault-linker-libraries=yes",
+]

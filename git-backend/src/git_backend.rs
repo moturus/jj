@@ -15,6 +15,7 @@
 #![expect(missing_docs)]
 
 use std::collections::HashSet;
+#[cfg(any(test, not(target_os = "motor")))]
 use std::ffi::OsStr;
 use std::fmt::Debug;
 use std::fmt::Error;
@@ -24,6 +25,7 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::pin::Pin;
+#[cfg(any(test, not(target_os = "motor")))]
 use std::process::Command;
 use std::process::ExitStatus;
 use std::str::Utf8Error;
@@ -39,11 +41,9 @@ use futures::StreamExt as _;
 use futures::io::Cursor;
 use futures::stream::BoxStream;
 use gix::bstr::BString;
-use gix::objs::CommitRefIter;
 use gix::objs::Exists as _;
 use gix::objs::Write as _;
 use gix::objs::WriteTo as _;
-use gix::objs::commit::signature_field_name;
 use itertools::Itertools as _;
 use jj_core::backend::Backend;
 use jj_core::backend::BackendError;
@@ -117,9 +117,9 @@ pub struct GitBackendSettings {
 #[derive(Debug, Error)]
 pub enum GitBackendInitError {
     #[error("Failed to initialize git repository")]
-    InitRepository(#[source] gix::Error),
+    InitRepository(#[source] gix::init::Error),
     #[error("Failed to open git repository")]
-    OpenRepository(#[source] gix::Error),
+    OpenRepository(#[source] gix::open::Error),
     #[error("Failed to encode git repository path")]
     EncodeRepositoryPath(#[source] BadPathEncoding),
     #[error(transparent)]
@@ -135,7 +135,7 @@ impl From<Box<GitBackendInitError>> for BackendInitError {
 #[derive(Debug, Error)]
 pub enum GitBackendLoadError {
     #[error("Failed to open git repository")]
-    OpenRepository(#[source] gix::Error),
+    OpenRepository(#[source] gix::open::Error),
     #[error("Failed to decode git repository path")]
     DecodeRepositoryPath(#[source] BadPathEncoding),
     #[error(transparent)]
@@ -166,7 +166,10 @@ impl From<GitBackendError> for BackendError {
 #[derive(Debug, Error)]
 pub enum GitRepoAtWorkdirError {
     #[error("No Git repository found at {path}")]
-    NotFound { path: PathBuf, source: gix::Error },
+    NotFound {
+        path: PathBuf,
+        source: gix::discover::is_git::Error,
+    },
     #[error("Unrelated Git repository found at {path}")]
     Unrelated { path: PathBuf },
     #[error("Failed to open Git repository")]
@@ -194,6 +197,7 @@ pub struct GitBackend {
     shallow_root_ids: OnceLock<Vec<CommitId>>,
     extra_metadata_store: TableStore,
     cached_extra_metadata: Mutex<Option<Arc<ReadonlyTable>>>,
+    #[cfg(not(target_os = "motor"))]
     git_executable: PathBuf,
     write_change_id_header: bool,
 }
@@ -220,6 +224,7 @@ impl GitBackend {
             shallow_root_ids: OnceLock::new(),
             extra_metadata_store,
             cached_extra_metadata: Mutex::new(None),
+            #[cfg(not(target_os = "motor"))]
             git_executable: settings.git_executable.clone(),
             write_change_id_header: settings.write_change_id_header,
         }
@@ -376,19 +381,19 @@ impl GitBackend {
         if let Some(workdir) = open_repo.workdir()
             && (workdir == path || dunce::canonicalize(path).is_ok_and(|path| workdir == path))
         {
+            #[cfg(target_os = "motor")]
+            motor_gix::mutation::require_idle(&open_repo).map_err(GitRepoAtWorkdirError::Other)?;
             return Ok(open_repo);
         }
 
         // The input path doesn't include ".git".
         let opts = open_repo.open_options().clone().open_path_as_is(false);
         let work_repo = gix::ThreadSafeRepository::open_opts(path, opts)
-            .map_err(|source| {
-                if source.is_not_found() {
-                    let path = path.to_owned();
+            .map_err(|err| match err {
+                gix::open::Error::NotARepository { path, source } => {
                     GitRepoAtWorkdirError::NotFound { path, source }
-                } else {
-                    GitRepoAtWorkdirError::Other(source.into())
                 }
+                err => GitRepoAtWorkdirError::Other(err.into()),
             })?
             .to_thread_local();
         let canonicalize = |path: &Path| {
@@ -398,6 +403,8 @@ impl GitBackend {
             || canonicalize(open_repo.common_dir())? == canonicalize(work_repo.common_dir())?
         {
             // The last (path, work_repo) can be cached if needed.
+            #[cfg(target_os = "motor")]
+            motor_gix::mutation::require_idle(&work_repo).map_err(GitRepoAtWorkdirError::Other)?;
             Ok(work_repo)
         } else {
             let path = path.to_owned();
@@ -535,7 +542,6 @@ impl GitBackend {
                 self.git_repo()
                     .command_context()
                     .map_err(|err| BackendError::Other(Box::new(err)))?,
-                self.git_repo().object_hash(),
                 Default::default(),
             ),
             Vec::new(),
@@ -579,7 +585,7 @@ impl GitBackend {
         )
         .map_err(|err| BackendError::WriteObject {
             object_type,
-            source: err.into(),
+            source: Box::new(err),
         })?;
 
         let locked_repo = self.lock_git_repo();
@@ -591,7 +597,7 @@ impl GitBackend {
                 .write_buf_with_known_id(gix::objs::Kind::Blob, bytes, oid)
                 .map_err(|err| BackendError::WriteObject {
                     object_type,
-                    source: err.into(),
+                    source: err,
                 })?;
             assert!(oid == write_oid);
         }
@@ -675,12 +681,42 @@ fn extract_root_tree_from_commit(commit: &gix::objs::CommitRef) -> Result<Merge<
     Ok(Merge::from_vec(tree_ids))
 }
 
+fn signature_field_name(kind: gix::hash::Kind) -> &'static str {
+    match kind {
+        gix::hash::Kind::Sha256 => "gpgsig-sha256",
+        _ => "gpgsig",
+    }
+}
+
+// Git signs the original bytes with the complete signature header removed.
+fn unsigned_commit(data: &[u8], field: &[u8]) -> Option<Vec<u8>> {
+    let mut start = 0;
+    let mut lines = data.split_inclusive(|&b| b == b'\n').peekable();
+    while let Some(line) = lines.next() {
+        if line == b"\n" {
+            break;
+        }
+        if line
+            .strip_prefix(field)
+            .is_some_and(|rest| rest.starts_with(b" "))
+        {
+            let mut end = start + line.len();
+            while let Some(line) = lines.next_if(|line| line.starts_with(b" ")) {
+                end += line.len();
+            }
+            return Some([&data[..start], &data[end..]].concat());
+        }
+        start += line.len();
+    }
+    None
+}
+
 fn commit_from_git_without_root_parent(
     id: &CommitId,
     git_object: &gix::Object,
     is_shallow: bool,
 ) -> BackendResult<Commit> {
-    let decode_err = |err: gix::Error| to_read_object_err(err, id);
+    let decode_err = |err: gix::objs::decode::Error| to_read_object_err(err, id);
     let commit = git_object
         .try_to_commit_ref()
         .map_err(|err| to_read_object_err(err, id))?;
@@ -717,23 +753,16 @@ fn commit_from_git_without_root_parent(
     let author = signature_from_git(commit.author().map_err(decode_err)?);
     let committer = signature_from_git(commit.committer().map_err(decode_err)?);
 
-    // If the commit is signed, extract both the signature and the signed data
-    // (which is the commit buffer with the gpgsig header omitted).
-    // We have to re-parse the raw commit data because gix CommitRef does not give
-    // us the sogned data, only the signature.
-    // Ideally, we could use try_to_commit_ref_iter at the beginning of this
-    // function and extract everything from that. For now, this works
+    let field = signature_field_name(git_object.id.kind());
     let secure_sig = commit
         .extra_headers
         .iter()
-        .any(|(k, _)| *k == signature_field_name(git_object.id.kind()))
-        .then(|| CommitRefIter::signature(&git_object.data, git_object.id.kind()))
-        .transpose()
-        .map_err(decode_err)?
-        .flatten()
-        .map(|(sig, data)| SecureSig {
-            data: data.to_bstring().into(),
-            sig: sig.into_owned().into(),
+        .find(|(k, _)| *k == field)
+        .and_then(|(_, sig)| {
+            Some(SecureSig {
+                data: unsigned_commit(&git_object.data, field.as_bytes())?,
+                sig: sig.as_ref().to_vec(),
+            })
         });
 
     Ok(Commit {
@@ -911,9 +940,7 @@ fn recreate_no_gc_refs(
         .prefixed(NO_GC_REF_NAMESPACE)
         .map_err(|err| BackendError::Other(err.into()))?;
     for git_ref in no_gc_refs_iter {
-        let git_ref = git_ref
-            .map_err(|err| BackendError::Other(err.into()))?
-            .detach();
+        let git_ref = git_ref.map_err(BackendError::Other)?.detach();
         let oid = git_ref.target.try_id().ok_or_else(|| {
             let name = git_ref.name.as_bstr();
             BackendError::Other(format!("Symbolic no-gc ref found: {name}").into())
@@ -933,12 +960,7 @@ fn recreate_no_gc_refs(
         // will always have a unique name. Doing that with the current
         // ref-per-head strategy would increase the number of the no-gc refs.
         // https://github.com/jj-vcs/jj/pull/2659#issuecomment-1837057782
-        let loose_ref_path = git_repo.path().join(
-            git_ref
-                .name
-                .to_path()
-                .map_err(|err| BackendError::Other(err.into()))?,
-        );
+        let loose_ref_path = git_repo.path().join(git_ref.name.to_path());
         if let Ok(metadata) = loose_ref_path.metadata() {
             let mtime = metadata.modified().expect("unsupported platform?");
             if mtime > keep_newer {
@@ -970,6 +992,7 @@ fn recreate_no_gc_refs(
     Ok(())
 }
 
+#[cfg(not(target_os = "motor"))]
 fn run_git_gc(program: &OsStr, git_dir: &Path, keep_newer: SystemTime) -> Result<(), GitGcError> {
     let keep_newer = keep_newer
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -1540,7 +1563,7 @@ impl Backend for GitBackend {
             .for_each_to_obtain_tree_with_cache(
                 &head_tree,
                 &mut self.new_diff_platform()?,
-                |change| {
+                |change| -> BackendResult<_> {
                     match change_to_copy_record(change) {
                         Ok(None) => {}
                         Ok(Some(change)) => records.push(Ok(change)),
@@ -1576,6 +1599,14 @@ impl Backend for GitBackend {
             .gc(&table, keep_newer)
             .map_err(|err| BackendError::Other(err.into()))?;
 
+        #[cfg(target_os = "motor")]
+        motor_gix::maintenance::compact(
+            &git_repo,
+            keep_newer,
+            &motor_gix::cancellation::Cancellation::new(),
+        )
+        .map_err(BackendError::Other)?;
+        #[cfg(not(target_os = "motor"))]
         run_git_gc(
             self.git_executable.as_ref(),
             self.git_repo_path(),
@@ -2418,7 +2449,7 @@ mod tests {
         let git_commit = git_repo.find_commit(gix::ObjectId::from_bytes_or_panic(
             read_commit_id.as_bytes(),
         ))?;
-        let git_tree = git_repo.find_tree(git_commit.tree_id().unwrap())?;
+        let git_tree = git_repo.find_tree(git_commit.tree_id()?)?;
         let jj_conflict_entries = git_tree
             .iter()
             .map(Result::unwrap)
@@ -2479,7 +2510,7 @@ mod tests {
             read_commit_id.as_bytes(),
         ))?;
         assert_eq!(
-            Merge::resolved(TreeId::from_bytes(git_commit.tree_id().unwrap().as_bytes())),
+            Merge::resolved(TreeId::from_bytes(git_commit.tree_id()?.as_bytes())),
             commit.root_tree
         );
         Ok(())

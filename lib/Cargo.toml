@@ -63,6 +63,9 @@ toml_edit = { workspace = true }
 tracing = { workspace = true }
 watchman_client = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "motor")'.dependencies]
+motor-gix = { workspace = true, optional = true }
+
 [dev-dependencies]
 eyre = { workspace = true }
 indoc = { workspace = true }
@@ -80,7 +83,7 @@ nix = { workspace = true, features = [ "fs" ] }
 
 [features]
 default = ["git"]
-git = ["dep:gix", "dep:jj-git-backend"]
+git = ["dep:motor-gix", "dep:gix", "dep:jj-git-backend"]
 watchman = ["dep:watchman_client", "dep:tokio"]
 testing = ["git", "jj-default-index/testing", "jj-git-backend/testing"]
 

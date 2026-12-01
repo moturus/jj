@@ -190,7 +190,7 @@ impl ExecChangePolicy {
     fn new(exec_change_setting: ExecChangeSetting, state_path: &Path) -> Self {
         #[cfg(windows)]
         return Self::Ignore;
-        #[cfg(unix)]
+        #[cfg(any(unix, target_os = "motor"))]
         return match exec_change_setting {
             ExecChangeSetting::Ignore => Self::Ignore,
             ExecChangeSetting::Respect => Self::Respect,
@@ -256,12 +256,13 @@ impl ExecBit {
     }
 
     /// Load the on-disk executable bit from file metadata.
-    #[cfg_attr(windows, expect(unused_variables))]
-    fn new_from_disk(metadata: &Metadata) -> Self {
+    fn new_from_disk(_metadata: &Metadata, _path: &Path) -> io::Result<Self> {
         #[cfg(unix)]
-        return Self(metadata.permissions().mode() & 0o111 != 0);
+        return Ok(Self(_metadata.permissions().mode() & 0o111 != 0));
         #[cfg(windows)]
-        return Self(false);
+        return Ok(Self(false));
+        #[cfg(target_os = "motor")]
+        jj_local_util::file_util::is_executable(_path).map(Self)
     }
 }
 
@@ -277,6 +278,8 @@ fn set_executable(exec_bit: ExecBit, disk_path: &Path) -> Result<(), io::Error> 
         let mode = if exec_bit.0 { 0o755 } else { 0o644 };
         fs::set_permissions(disk_path, fs::Permissions::from_mode(mode))?;
     }
+    #[cfg(target_os = "motor")]
+    jj_local_util::file_util::set_executable(disk_path, exec_bit.0)?;
     Ok(())
 }
 
@@ -934,14 +937,14 @@ fn system_time_to_millis(time: SystemTime) -> Option<MillisSinceEpoch> {
 }
 
 /// Create a new [`FileState`] from metadata.
-fn file_state(metadata: &Metadata) -> Result<Option<FileState>, MtimeOutOfRange> {
+fn file_state(metadata: &Metadata, path: &Path) -> io::Result<Option<FileState>> {
     let metadata_file_type = metadata.file_type();
     let file_type = if metadata_file_type.is_dir() {
         None
     } else if metadata_file_type.is_symlink() {
         Some(FileType::Symlink)
     } else if metadata_file_type.is_file() {
-        let exec_bit = ExecBit::new_from_disk(metadata);
+        let exec_bit = ExecBit::new_from_disk(metadata, path)?;
         Some(FileType::Normal { exec_bit })
     } else {
         None
@@ -949,7 +952,7 @@ fn file_state(metadata: &Metadata) -> Result<Option<FileState>, MtimeOutOfRange>
     if let Some(file_type) = file_type {
         Ok(Some(FileState {
             file_type,
-            mtime: mtime_from_metadata(metadata)?,
+            mtime: mtime_from_metadata(metadata).map_err(io::Error::other)?,
             size: metadata.len(),
             materialized_conflict_data: None,
         }))
@@ -1818,8 +1821,8 @@ impl FileSnapshotter<'_> {
                     };
                     self.untracked_paths_tx.send((path, reason)).ok();
                     Ok(None)
-                } else if let Some(new_file_state) = file_state(&metadata)
-                    .map_err(|err| snapshot_error_for_mtime_out_of_range(err, &entry.path()))?
+                } else if let Some(new_file_state) = file_state(&metadata, &entry.path())
+                    .map_err(|err| snapshot_metadata_error(err, &entry.path()))?
                 {
                     self.process_present_file(
                         path,
@@ -1860,8 +1863,8 @@ impl FileSnapshotter<'_> {
                 }
             };
             if let Some(metadata) = &metadata
-                && let Some(new_file_state) = file_state(metadata)
-                    .map_err(|err| snapshot_error_for_mtime_out_of_range(err, &disk_path))?
+                && let Some(new_file_state) = file_state(metadata, &disk_path)
+                    .map_err(|err| snapshot_metadata_error(err, &disk_path))?
             {
                 self.process_present_file(
                     tracked_path.to_owned(),
@@ -2159,7 +2162,7 @@ impl FileSnapshotter<'_> {
     }
 }
 
-fn snapshot_error_for_mtime_out_of_range(err: MtimeOutOfRange, path: &Path) -> SnapshotError {
+fn snapshot_metadata_error(err: io::Error, path: &Path) -> SnapshotError {
     SnapshotError::Other {
         message: format!("Failed to process file metadata {}", path.display()),
         err: err.into(),
@@ -2766,6 +2769,14 @@ impl WorkingCopy for LocalWorkingCopy {
             err: err.into(),
         })?;
 
+        #[cfg(all(target_os = "motor", feature = "git"))]
+        let git_lock = self
+            .lock_motor_worktree()
+            .map_err(|err| WorkingCopyStateError {
+                message: "Failed to lock the colocated Git worktree".into(),
+                err,
+            })?;
+
         let wc = Self {
             store: self.store.clone(),
             working_copy_path: self.working_copy_path.clone(),
@@ -2786,6 +2797,8 @@ impl WorkingCopy for LocalWorkingCopy {
             old_tree,
             tree_state_dirty: false,
             new_workspace_name: None,
+            #[cfg(all(target_os = "motor", feature = "git"))]
+            _git_lock: git_lock,
             _lock: lock,
         }))
     }
@@ -2793,6 +2806,27 @@ impl WorkingCopy for LocalWorkingCopy {
 
 impl LocalWorkingCopy {
     pub const NAME: &str = "local";
+
+    #[cfg(all(target_os = "motor", feature = "git"))]
+    fn lock_motor_worktree(&self) -> motor_gix::Result<Option<File>> {
+        use jj_git_backend::git_backend::GitRepoAtWorkdirError;
+        let Ok(backend) = crate::git::get_git_backend(&self.store) else {
+            return Ok(None);
+        };
+        if !self.working_copy_path.join(".git").try_exists()? {
+            return Ok(None);
+        }
+        let repo = match backend.open_git_repo_at_workdir(&self.working_copy_path) {
+            Ok(repo) => repo,
+            Err(
+                GitRepoAtWorkdirError::Unrelated { .. } | GitRepoAtWorkdirError::NotFound { .. },
+            ) => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let lock = motor_gix::mutation::lock_operation(&repo)?;
+        motor_gix::mutation::require_idle(&repo)?;
+        Ok(Some(lock))
+    }
 
     /// Initializes a new working copy at `working_copy_path`. The working
     /// copy's state will be stored in the `state_path` directory. The working
@@ -2961,6 +2995,8 @@ pub struct LockedLocalWorkingCopy {
     old_tree: MergedTree,
     tree_state_dirty: bool,
     new_workspace_name: Option<WorkspaceNameBuf>,
+    #[cfg(all(target_os = "motor", feature = "git"))]
+    _git_lock: Option<File>,
     _lock: FileLock,
 }
 

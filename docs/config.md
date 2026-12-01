@@ -925,8 +925,8 @@ show-cryptographic-signatures = true
 ## Pager
 
 By default, jj will paginate output that would scroll off the screen. It does
-this by passing output through `less -FRXK` on most platforms (on Windows it uses
-[the pager](#builtin-pager) that is built-in to jj).
+this by passing output through `less -FRXK` on most platforms. Motor OS uses
+`less -FR` and Windows uses [the built-in pager](#builtin-pager).
 
 Which pager to use can be customized by setting `ui.pager`. When choosing a
 pager, ensure that it either supports color codes or that you disable color (see
@@ -939,10 +939,10 @@ tool-specific environments that should not affect other programs. The generic
 Examples:
 
 ```shell
-# Pipe output through `less -FRXK` (default on non-Windows platforms)
+# Pipe output through `less -FRXK` (default on most platforms)
 $ jj config set --user ui.pager "less -FRXK"
 
-# Use the built-in pager (default on Windows)
+# Use the built-in pager (default on Windows, unavailable on Motor OS)
 $ jj config set --user ui.pager :builtin
 
 # Use `$PAGER` environment variable if set (on non-Windows platforms)

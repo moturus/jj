@@ -2,6 +2,7 @@ cargo-features = []
 
 [workspace]
 resolver = "3"
+exclude = ["vendor"]
 members = [
     "cli",
     "core",
@@ -50,7 +51,7 @@ clap_mangen = "0.3.0"
 clru = "0.6.3"
 criterion = "0.8.2"
 crossterm = { version = "0.29", default-features = false, features = ["windows"] }
-ctrlc = { version = "3.5.2", features = ["termination"] }
+ctrlc = { git = "https://github.com/moturus/rust-ctrlc.git", branch = "motor-os-rustc", features = ["termination"] }
 datatest-stable = "0.3.3"
 digest = "0.11.3"
 dunce = "1.0.5"
@@ -59,7 +60,7 @@ erased-serde = "0.4.10"
 etcetera = "0.11.0"
 eyre = "0.6"
 futures = "0.3.32"
-gix = { version = "0.90.0", default-features = false, features = [
+gix = { git = "https://github.com/moturus/gitoxide.git", branch = "gix-moturus-cli", default-features = false, features = [
     "attributes",
     "auto-chain-error",
     "blob-diff",
@@ -68,7 +69,7 @@ gix = { version = "0.90.0", default-features = false, features = [
     "sha1",
     "sha256",
 ] }
-gix-ignore = { version = "0.24.0" }
+gix-ignore = { git = "https://github.com/moturus/gitoxide.git", branch = "gix-moturus-cli" }
 globset = "0.4.18"
 hashbrown = { version = "0.17.1", default-features = false, features = ["inline-more"] }
 indexmap = { version = "2.14.0", features = ["serde"] }
@@ -83,6 +84,7 @@ maplit = "1.0.2"
 memchr = "2.8.2"
 # no_thp due to perf issues with kernel page compaction, see #9708
 mimalloc = { version = "0.1.52", features = ["no_thp"] }
+motor-gix = { git = "https://github.com/moturus/gix.git", branch = "main" }
 nix = "0.31.3"
 num_cpus = "1.17.0"
 once_cell = "1.21.4"
@@ -128,7 +130,7 @@ test-case = "3.3.1"
 textwrap = "0.16.2"
 thiserror = "2.0.17"
 timeago = { version = "0.6.0", default-features = false }
-tokio = { version = "1.52.3", features = ["fs", "io-util", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "=1.47.1", features = ["fs", "io-util", "rt-multi-thread", "sync", "time"] }
 toml = "1.1.0"
 toml_edit = { version = "0.25.12", features = ["serde"] }
 tracing = "0.1.44"
@@ -156,6 +158,15 @@ jj-git-backend = { path = "git-backend", version = "0.47.1" }
 jj-lib = { path = "lib", version = "0.47.1", default-features = false }
 jj-local-util = { path = "local-util", version = "0.47.1" }
 testutils = { path = "lib/testutils" }
+
+[patch.crates-io]
+is_executable = { path = "vendor/is_executable" }
+tempfile = { path = "vendor/tempfile" }
+crossterm = { git = "https://github.com/moturus/crossterm.git", branch = "motor-os-support" }
+mio = { git = "https://github.com/moturus/mio.git", branch = "mio-motor-v1.0.4_2025-10-07" }
+parking_lot = { git = "https://github.com/moturus/parking_lot.git", rev = "bae5531d97330ee51ce59e4cb4322f5d4e426305" }
+parking_lot_core = { git = "https://github.com/moturus/parking_lot.git", rev = "bae5531d97330ee51ce59e4cb4322f5d4e426305" }
+tokio = { git = "https://github.com/moturus/tokio.git", branch = "tokio-motor-1.47.1_2025-10-07" }
 
 [workspace.lints.clippy]
 borrow_as_ptr = "warn"

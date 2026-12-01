@@ -257,14 +257,18 @@ impl WorkspacePool {
                 e if e.kind() == io::ErrorKind::NotFound => Ok(()),
                 e => Err(RunError::PathDeletionFailure(tree_state_path.clone(), e)),
             })?;
-            fs::remove_dir_all(&working_copy_dir).or_else(|e| match e {
-                e if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                e => Err(RunError::PathDeletionFailure(working_copy_dir.clone(), e)),
-            })?;
-            fs::remove_dir_all(&state_dir).or_else(|e| match e {
-                e if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                e => Err(RunError::PathDeletionFailure(state_dir.clone(), e)),
-            })?;
+            for dir in [&working_copy_dir, &state_dir] {
+                // Motor's recursive unlink reports InvalidFilename for missing entries.
+                // Check existence under the slot lock and preserve other I/O errors.
+                if cfg!(target_os = "motor") && !dir.try_exists()? {
+                    continue;
+                }
+                match fs::remove_dir_all(dir) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(RunError::PathDeletionFailure(dir.clone(), err)),
+                }
+            }
             fs::create_dir_all(&working_copy_dir)
                 .map_err(|e| RunError::PathCreationFailure(working_copy_dir.clone(), e))?;
             fs::create_dir_all(&state_dir)
@@ -537,15 +541,22 @@ async fn rewrite_commit(
     // ```
     tracing::debug!("trying to run command '{}' on commit {}", spec, commit.id());
 
+    #[cfg(not(target_os = "motor"))]
     let mut command = tokio::process::Command::new(&spec.program);
+    #[cfg(target_os = "motor")]
+    let mut command = std::process::Command::new(&spec.program);
     command
         .args(&spec.args)
         .current_dir(&exec_dir)
         .env("JJ_WORKSPACE_ROOT", &working_copy_dir)
         .env("JJ_CHANGE_ID", commit.change_id().reverse_hex())
         .env("JJ_COMMIT_ID", commit.id().hex())
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
+        .stdin(Stdio::null());
+    #[cfg(not(target_os = "motor"))]
+    command.kill_on_drop(true);
+    #[cfg(target_os = "motor")]
+    let output = motor_child_output(command, passthrough).await?;
+    #[cfg(not(target_os = "motor"))]
     let output = if passthrough {
         // Connect stdout/stderr directly to the terminal so TTY-aware
         // programs work as expected. Capture is not possible; we wait
@@ -839,6 +850,7 @@ pub async fn cmd_run(
 
     let rt = {
         let mut builder = Builder::new_multi_thread();
+        #[cfg(not(target_os = "motor"))]
         builder.enable_io();
         builder.enable_time();
         builder.build().unwrap()
@@ -994,4 +1006,61 @@ pub async fn cmd_run(
         .await?;
 
     Ok(())
+}
+
+#[cfg(target_os = "motor")]
+async fn motor_child_output(
+    mut command: std::process::Command,
+    passthrough: bool,
+) -> Result<Output, RunError> {
+    use std::io::Read;
+
+    struct RunningChild {
+        child: std::process::Child,
+        running: bool,
+    }
+    impl Drop for RunningChild {
+        fn drop(&mut self) {
+            if self.running {
+                drop(self.child.kill());
+                drop(self.child.wait());
+            }
+        }
+    }
+    fn capture(
+        mut pipe: impl Read + Send + 'static,
+    ) -> tokio::task::JoinHandle<io::Result<Vec<u8>>> {
+        tokio::task::spawn_blocking(move || {
+            let mut bytes = Vec::new();
+            pipe.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        })
+    }
+    if !passthrough {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    }
+    let mut guard = RunningChild {
+        child: command.spawn()?,
+        running: true,
+    };
+    let out = guard.child.stdout.take().map(capture);
+    let err = guard.child.stderr.take().map(capture);
+    let status = loop {
+        if let Some(status) = guard.child.try_wait()? {
+            guard.running = false;
+            break status;
+        }
+        sleep(Duration::from_millis(10)).await;
+    };
+    Ok(Output {
+        status,
+        stdout: match out {
+            Some(task) => task.await??,
+            None => Vec::new(),
+        },
+        stderr: match err {
+            Some(task) => task.await??,
+            None => Vec::new(),
+        },
+    })
 }

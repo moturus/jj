@@ -14,7 +14,12 @@
 
 #![expect(missing_docs)]
 
+#[cfg(windows)]
 mod backoff;
+#[cfg(target_os = "motor")]
+mod motor;
+#[cfg(target_os = "motor")]
+pub use motor::FileLock;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -58,7 +63,8 @@ mod tests {
             let _lock = FileLock::lock(lock_path.clone()).unwrap();
             assert!(lock_path.exists());
         }
-        assert!(!lock_path.exists());
+        // Motor keeps the lock file; the other platforms remove it on release.
+        assert_eq!(lock_path.exists(), cfg!(target_os = "motor"));
     }
 
     #[test]
@@ -94,7 +100,7 @@ mod tests {
             assert!(lock.is_some());
             assert!(lock_path.exists());
         }
-        assert!(!lock_path.exists());
+        assert_eq!(lock_path.exists(), cfg!(target_os = "motor"));
     }
 
     #[test]

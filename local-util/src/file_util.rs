@@ -31,9 +31,13 @@ use tempfile::NamedTempFile;
 use tempfile::PersistError;
 use thiserror::Error;
 
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "motor"))]
 pub use self::platform::check_executable_bit_support;
 pub use self::platform::check_symlink_support;
+#[cfg(target_os = "motor")]
+pub use self::platform::is_executable;
+#[cfg(target_os = "motor")]
+pub use self::platform::set_executable;
 pub use self::platform::symlink_dir;
 pub use self::platform::symlink_file;
 
@@ -286,8 +290,8 @@ pub fn persist_temp_file<P: AsRef<Path>>(
         .map_err(|PersistError { error, file: _ }| error)
 }
 
-/// Like [`persist_temp_file()`], but doesn't try to overwrite the existing
-/// target on Windows.
+/// Like [`persist_temp_file()`], but reuses an existing target on Windows and
+/// Motor OS.
 pub fn persist_content_addressed_temp_file<P: AsRef<Path>>(
     temp_file: NamedTempFile,
     new_path: P,
@@ -295,10 +299,10 @@ pub fn persist_content_addressed_temp_file<P: AsRef<Path>>(
     // Ensure new file content is flushed to disk, so the old file content
     // wouldn't be lost if existed at the same location.
     temp_file.as_file().sync_data()?;
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "motor")) {
         // On Windows, overwriting file can fail if the file is opened without
-        // FILE_SHARE_DELETE for example. We don't need to take a risk if the
-        // file already exists.
+        // FILE_SHARE_DELETE. On Motor OS, replacing a file invalidates open
+        // handles to it.
         match temp_file.persist_noclobber(&new_path) {
             Ok(file) => Ok(file),
             Err(PersistError { error, file: _ }) => {
@@ -457,6 +461,10 @@ mod platform {
         file.metadata().map(FileIdentity::from_metadata)
     }
 }
+
+#[cfg(target_os = "motor")]
+#[path = "file_util_motor.rs"]
+mod platform;
 
 #[cfg(windows)]
 mod platform {
@@ -807,28 +815,34 @@ mod tests {
         let target = temp_dir.path().join("file");
         let mut temp_file = NamedTempFile::new_in(&temp_dir)?;
         temp_file.write_all(b"contents")?;
-        assert!(persist_content_addressed_temp_file(temp_file, target).is_ok());
+        persist_content_addressed_temp_file(temp_file, &target)?;
+        assert_eq!(fs::read(target)?, b"contents");
         Ok(())
     }
 
-    #[test_case(false ; "existing file open")]
-    #[test_case(true ; "existing file closed")]
-    fn test_persist_target_exists(existing_file_closed: bool) -> TestResult {
+    #[test_case(true ; "existing file open")]
+    #[test_case(false ; "existing file closed")]
+    fn test_persist_target_exists(keep_reader_open: bool) -> TestResult {
         let temp_dir = new_temp_dir();
         let target = temp_dir.path().join("file");
         let mut temp_file = NamedTempFile::new_in(&temp_dir)?;
         temp_file.write_all(b"contents")?;
 
-        let mut file = File::create(&target)?;
-        file.write_all(b"contents")?;
-        if existing_file_closed {
-            drop(file);
+        fs::write(&target, b"contents")?;
+        let reader = if keep_reader_open {
+            Some(File::open(&target)?)
+        } else {
+            None
+        };
+        persist_content_addressed_temp_file(temp_file, &target)?;
+        if let Some(reader) = reader {
+            assert_eq!(io::read_to_string(reader)?, "contents");
         }
-
-        assert!(persist_content_addressed_temp_file(temp_file, &target).is_ok());
         Ok(())
     }
 
+    // Motor filesystems have no hard links.
+    #[cfg(not(target_os = "motor"))]
     #[test]
     fn test_file_identity_hard_link() -> TestResult {
         let temp_dir = new_temp_dir();

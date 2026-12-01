@@ -830,6 +830,16 @@ pub fn config_from_environment(default_layers: impl IntoIterator<Item = ConfigLa
     RawConfig(config)
 }
 
+#[cfg(target_os = "motor")]
+mod whoami {
+    pub fn hostname() -> Result<String, std::env::VarError> {
+        std::env::var("HOSTNAME")
+    }
+    pub fn username() -> Result<String, std::env::VarError> {
+        std::env::var("USER")
+    }
+}
+
 const OP_HOSTNAME: &str = "operation.hostname";
 const OP_USERNAME: &str = "operation.username";
 
@@ -879,6 +889,9 @@ pub fn default_config_layers() -> Vec<ConfigLayer> {
     ];
     if cfg!(unix) {
         layers.push(parse(include_str!("config/unix.toml")));
+    }
+    if cfg!(target_os = "motor") {
+        layers.push(parse(include_str!("config/motor.toml")));
     }
     if cfg!(windows) {
         layers.push(parse(include_str!("config/windows.toml")));

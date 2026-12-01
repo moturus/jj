@@ -13,25 +13,36 @@
 // limitations under the License.
 
 use std::io;
+#[cfg(any(test, not(target_os = "motor")))]
 use std::io::BufReader;
+#[cfg(any(test, not(target_os = "motor")))]
 use std::io::Read;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(any(test, not(target_os = "motor")))]
 use std::process::Child;
+#[cfg(any(test, not(target_os = "motor")))]
 use std::process::Command;
+#[cfg(any(test, not(target_os = "motor")))]
 use std::process::Output;
+#[cfg(any(test, not(target_os = "motor")))]
 use std::process::Stdio;
+#[cfg(any(test, not(target_os = "motor")))]
 use std::thread;
 
+#[cfg(any(test, not(target_os = "motor")))]
 use bstr::BStr;
+#[cfg(any(test, not(target_os = "motor")))]
 use bstr::ByteSlice as _;
+#[cfg(any(test, not(target_os = "motor")))]
 use itertools::Itertools as _;
 use jj_core::merge::Diff;
 use jj_core::ref_name::GitRefNameBuf;
 use jj_core::ref_name::RefNameBuf;
 use jj_core::ref_name::RemoteName;
 use jj_git_backend::git_backend::GitBackend;
+#[cfg(any(test, not(target_os = "motor")))]
 use jj_local_util::subprocess_util::suppress_console_window;
 use thiserror::Error;
 
@@ -41,6 +52,9 @@ use crate::git::GitSubprocessOptions;
 use crate::git::NegativeRefSpec;
 use crate::git::RefSpec;
 use crate::git::RefToPush;
+
+#[cfg(target_os = "motor")]
+mod motor;
 
 // * 2.29.0 introduced `git fetch --no-write-fetch-head`
 // * 2.40 still receives security patches (latest one was in Jan/2025)
@@ -73,6 +87,9 @@ pub enum GitSubprocessError {
          {MINIMUM_GIT_VERSION})"
     )]
     UnsupportedGitOption(String),
+    #[cfg(target_os = "motor")]
+    #[error("Motor Git operation failed")]
+    Motor(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("Git process failed: {0}")]
     External(String),
 }
@@ -99,6 +116,7 @@ impl GitSubprocessContext {
     }
 
     /// Create the Git command
+    #[cfg(any(test, not(target_os = "motor")))]
     fn create_command(&self) -> Command {
         let mut git_cmd = Command::new(&self.options.executable_path);
         suppress_console_window(&mut git_cmd);
@@ -140,6 +158,7 @@ impl GitSubprocessContext {
     }
 
     /// Spawn the git command
+    #[cfg(any(test, not(target_os = "motor")))]
     fn spawn_cmd(&self, mut git_cmd: Command) -> Result<Child, GitSubprocessError> {
         tracing::debug!(cmd = ?git_cmd, "spawning a git subprocess");
 
@@ -162,6 +181,7 @@ impl GitSubprocessContext {
     ///
     /// [`GitFetchStatus::NoRemoteRef`] is returned if ref doesn't exist. Note
     /// that `git` only returns one failed ref at a time.
+    #[cfg(not(target_os = "motor"))]
     pub(crate) fn spawn_fetch(
         &self,
         remote_name: &RemoteName,
@@ -207,6 +227,7 @@ impl GitSubprocessContext {
     ///
     /// dumps a lot of information about the remote, with a line such as:
     /// `  HEAD branch: <default_branch>`
+    #[cfg(not(target_os = "motor"))]
     pub(crate) fn spawn_remote_show(
         &self,
         remote_name: &RemoteName,
@@ -231,6 +252,7 @@ impl GitSubprocessContext {
     /// Return tuple with
     ///     1. refs that failed to push
     ///     2. refs that succeeded to push
+    #[cfg(not(target_os = "motor"))]
     pub(crate) fn spawn_push(
         &self,
         remote_name: &RemoteName,
@@ -302,6 +324,7 @@ impl GitSubprocessContext {
     /// insists on naming a branch (it rejects `--detach` and `--no-checkout`),
     /// but leaves that branch unborn, so the caller can move HEAD off it
     /// before anyone sees the worktree.
+    #[cfg(not(target_os = "motor"))]
     pub(crate) fn spawn_worktree_add(
         &self,
         destination: &Path,
@@ -323,6 +346,7 @@ impl GitSubprocessContext {
 
     /// Fix up the paths Git recorded for the worktree at `worktree_path`,
     /// after the worktree or the repository has been moved.
+    #[cfg(not(target_os = "motor"))]
     pub(crate) fn spawn_worktree_repair(
         &self,
         worktree_path: &Path,
@@ -339,6 +363,7 @@ impl GitSubprocessContext {
     }
 
     /// Remove the bookkeeping of worktrees whose directories are gone.
+    #[cfg(not(target_os = "motor"))]
     pub(crate) fn spawn_worktree_prune(&self) -> Result<(), GitSubprocessError> {
         let mut command = self.create_command();
         command.stdout(Stdio::null());
@@ -352,6 +377,7 @@ impl GitSubprocessContext {
 
 /// Generate a GitSubprocessError::ExternalGitError if the stderr output was not
 /// recognizable
+#[cfg(any(test, not(target_os = "motor")))]
 fn external_git_error(stderr: &[u8]) -> GitSubprocessError {
     GitSubprocessError::External(format!(
         "External git program failed:\n{}",
@@ -359,6 +385,7 @@ fn external_git_error(stderr: &[u8]) -> GitSubprocessError {
     ))
 }
 
+#[cfg(any(test, not(target_os = "motor")))]
 const ERROR_PREFIXES: &[&[u8]] = &[
     // error_builtin() in usage.c
     b"error: ",
@@ -379,6 +406,7 @@ const ERROR_PREFIXES: &[&[u8]] = &[
 /// `fatal: '<remote>' does not appear to be a git repository`
 /// or
 /// `fatal: '<remote>': Could not resolve host: invalid-remote`
+#[cfg(any(test, not(target_os = "motor")))]
 fn parse_no_such_remote(stderr: &[u8]) -> Option<String> {
     let first_line = stderr.lines().next()?;
     let suffix = first_line
@@ -405,6 +433,7 @@ fn parse_no_such_remote(stderr: &[u8]) -> Option<String> {
 ///
 /// The first line is of the form:
 /// `fatal: couldn't find remote ref refs/heads/<ref>`
+#[cfg(any(test, not(target_os = "motor")))]
 fn parse_no_remote_ref(stderr: &[u8]) -> Option<String> {
     let first_line = stderr.lines().next()?;
     first_line
@@ -421,6 +450,7 @@ fn parse_no_remote_ref(stderr: &[u8]) -> Option<String> {
 ///
 /// The first line is of the form:
 /// `error: remote-tracking branch '<branch>' not found`
+#[cfg(any(test, not(target_os = "motor")))]
 fn parse_no_remote_tracking_branch(stderr: &[u8]) -> Option<String> {
     let first_line = stderr.lines().next()?;
 
@@ -438,6 +468,7 @@ fn parse_no_remote_tracking_branch(stderr: &[u8]) -> Option<String> {
 ///
 /// If a user is running a very old git version, our commands may fail
 /// We want to give a good error in this case
+#[cfg(any(test, not(target_os = "motor")))]
 fn parse_unknown_option(stderr: &[u8]) -> Option<String> {
     let first_line = stderr.lines().next()?;
     first_line
@@ -459,6 +490,7 @@ pub enum GitFetchStatus {
     NoRemoteRef(String),
 }
 
+#[cfg(any(test, not(target_os = "motor")))]
 fn parse_git_fetch_output(output: &Output) -> Result<GitFetchStatus, GitSubprocessError> {
     if output.status.success() {
         let updates = parse_ref_updates(&output.stdout)?;
@@ -501,6 +533,7 @@ pub struct GitRefUpdates {
 }
 
 /// Parses porcelain output of `git fetch`.
+#[cfg(any(test, not(target_os = "motor")))]
 fn parse_ref_updates(stdout: &[u8]) -> Result<GitRefUpdates, GitSubprocessError> {
     let mut updated = vec![];
     let mut rejected = vec![];
@@ -548,6 +581,7 @@ fn parse_ref_updates(stdout: &[u8]) -> Result<GitRefUpdates, GitSubprocessError>
     Ok(GitRefUpdates { updated, rejected })
 }
 
+#[cfg(any(test, not(target_os = "motor")))]
 fn parse_git_worktree_output(output: Output) -> Result<(), GitSubprocessError> {
     if output.status.success() {
         return Ok(());
@@ -560,6 +594,7 @@ fn parse_git_worktree_output(output: Output) -> Result<(), GitSubprocessError> {
     Err(external_git_error(&output.stderr))
 }
 
+#[cfg(any(test, not(target_os = "motor")))]
 fn parse_git_remote_show_output(output: Output) -> Result<Output, GitSubprocessError> {
     if output.status.success() {
         return Ok(output);
@@ -577,6 +612,7 @@ fn parse_git_remote_show_output(output: Output) -> Result<Output, GitSubprocessE
     Err(external_git_error(&output.stderr))
 }
 
+#[cfg(any(test, not(target_os = "motor")))]
 fn parse_git_remote_show_default_branch(
     stdout: &[u8],
 ) -> Result<Option<String>, GitSubprocessError> {
@@ -609,6 +645,7 @@ fn parse_git_remote_show_default_branch(
 // <summary> is extra info (commit ranges or reason for rejected)
 //
 // <reason> is a human-readable explanation
+#[cfg(any(test, not(target_os = "motor")))]
 fn parse_ref_pushes(stdout: &[u8]) -> Result<GitPushStats, GitSubprocessError> {
     if !stdout.starts_with(b"To ") {
         return Err(GitSubprocessError::External(format!(
@@ -695,6 +732,7 @@ fn parse_ref_pushes(stdout: &[u8]) -> Result<GitPushStats, GitSubprocessError> {
 // on Ok, return a tuple with
 //  1. list of failed references from test and set
 //  2. list of successful references pushed
+#[cfg(any(test, not(target_os = "motor")))]
 fn parse_git_push_output(output: Output) -> Result<GitPushStats, GitSubprocessError> {
     if output.status.success() {
         let ref_pushes = parse_ref_pushes(&output.stdout)?;
@@ -762,6 +800,7 @@ impl GitSidebandLineTerminator {
     }
 }
 
+#[cfg(any(test, not(target_os = "motor")))]
 fn wait_with_output(child: Child) -> Result<Output, GitSubprocessError> {
     child.wait_with_output().map_err(GitSubprocessError::Wait)
 }
@@ -783,6 +822,7 @@ fn wait_with_output(child: Child) -> Result<Output, GitSubprocessError> {
 /// ```
 ///
 /// The returned `stderr` content does not include sideband messages.
+#[cfg(any(test, not(target_os = "motor")))]
 fn wait_with_progress(
     mut child: Child,
     callback: &mut dyn GitSubprocessCallback,
@@ -842,6 +882,7 @@ impl GitProgress {
     }
 }
 
+#[cfg(any(test, not(target_os = "motor")))]
 fn read_to_end_with_progress<R: Read>(
     src: R,
     callback: &mut dyn GitSubprocessCallback,
@@ -896,6 +937,7 @@ fn read_to_end_with_progress<R: Read>(
     Ok(data)
 }
 
+#[cfg(any(test, not(target_os = "motor")))]
 fn update_progress(line: &[u8], progress: &mut (u64, u64), prefix: &[u8]) -> bool {
     if let Some(line) = line.strip_prefix(prefix) {
         if let Some((frac, total)) = read_progress_line(line) {
@@ -908,6 +950,7 @@ fn update_progress(line: &[u8], progress: &mut (u64, u64), prefix: &[u8]) -> boo
     }
 }
 
+#[cfg(any(test, not(target_os = "motor")))]
 fn read_until_cr_or_lf<R: io::BufRead + ?Sized>(
     reader: &mut R,
     dest_buf: &mut Vec<u8>,
@@ -934,6 +977,7 @@ fn read_until_cr_or_lf<R: io::BufRead + ?Sized>(
 
 /// Read progress lines of the form: `<text> (<frac>/<total>)`
 /// Ensures that frac < total
+#[cfg(any(test, not(target_os = "motor")))]
 fn read_progress_line(line: &[u8]) -> Option<(u64, u64)> {
     // isolate the part between parenthesis
     let (_prefix, suffix) = line.split_once_str("(")?;
@@ -950,6 +994,7 @@ fn read_progress_line(line: &[u8]) -> Option<(u64, u64)> {
 
 /// Removes trailing spaces from sideband line, which may be padded by the `git`
 /// CLI in order to clear the previous progress line.
+#[cfg(any(test, not(target_os = "motor")))]
 fn trim_sideband_line(line: &[u8]) -> (&[u8], Option<GitSidebandLineTerminator>) {
     let (body, term) = match line {
         [body @ .., b'\r'] => (body, Some(GitSidebandLineTerminator::Cr)),
