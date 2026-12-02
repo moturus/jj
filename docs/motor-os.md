@@ -32,7 +32,10 @@ Set `user.name` and `user.email` with `jj config set --user` before publishing.
 `jj git init` creates a colocated workspace shared with gix. Use
 `jj git init --no-colocate` for a private Git store or `jj git clone URL` for a remote.
 
-On the stock image, `jj config path --user` reports `/user/.config/jj/config.toml`.
+`jj config path --user` defaults to `/user/.config/jj/config.toml` for
+Interactive and `/none/cfg/jj/config.toml` for None. An absolute
+`XDG_CONFIG_HOME` overrides the configuration directory for either role.
+jj keeps secure per-repo and workspace settings under the same `jj` directory.
 Motor skips the Linux system configuration under `/etc/jj/`.
 
 ## What works in jj

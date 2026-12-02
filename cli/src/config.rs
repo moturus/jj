@@ -365,18 +365,37 @@ pub struct ConfigEnv {
     rng: Arc<Mutex<ChaCha20Rng>>,
 }
 
+fn user_config_dirs() -> (Option<PathBuf>, Option<PathBuf>) {
+    #[cfg(target_os = "motor")]
+    {
+        use moto_sys::ProcessStaticPage;
+        use moto_sys::caps::ProcessRole;
+
+        // The Motor standard library reports /user even for the None role.
+        // Its user and secure repo configs belong in the None-owned tree.
+        if ProcessRole::from_caps(ProcessStaticPage::get().capabilities) == ProcessRole::None {
+            let config_dir = env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| PathBuf::from("/none/cfg"));
+            return (Some(PathBuf::from("/none")), Some(config_dir));
+        }
+    }
+    // Canonicalize home as we do canonicalize cwd in CliRunner. $HOME might
+    // point to symlink.
+    let home_dir = etcetera::home_dir()
+        .ok()
+        .map(|d| dunce::canonicalize(&d).unwrap_or(d));
+    let user_config_dir = etcetera::choose_base_strategy()
+        .ok()
+        .map(|s| s.config_dir());
+    (home_dir, user_config_dir)
+}
+
 impl ConfigEnv {
     /// Initializes configuration loader based on environment variables.
     pub fn from_environment() -> Self {
-        let user_config_dir = etcetera::choose_base_strategy()
-            .ok()
-            .map(|s| s.config_dir());
-
-        // Canonicalize home as we do canonicalize cwd in CliRunner. $HOME might
-        // point to symlink.
-        let home_dir = etcetera::home_dir()
-            .ok()
-            .map(|d| dunce::canonicalize(&d).unwrap_or(d));
+        let (home_dir, user_config_dir) = user_config_dirs();
 
         let system_config_dir = if cfg!(unix) {
             Some("/etc".into())

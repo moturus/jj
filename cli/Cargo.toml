@@ -114,6 +114,9 @@ tracing-subscriber = { workspace = true }
 unicode-width = { workspace = true }
 percent-encoding = { workspace = true }
 
+[target.'cfg(target_os = "motor")'.dependencies]
+moto-sys = "0.4"
+
 [target.'cfg(not(target_os = "motor"))'.dependencies]
 mimalloc = { workspace = true }
 rpassword = { workspace = true }

@@ -2715,6 +2715,7 @@ dependencies = [
  "libc",
  "maplit",
  "mimalloc",
+ "moto-sys",
  "nix 0.31.3",
  "once_cell",
  "percent-encoding",
@@ -3271,6 +3272,15 @@ name = "moto-rt"
 version = "0.17.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4d8ec4efe5d19efe27a3457f7fabf6a9a68f4ea51b8bc21f7ec494f27e74d1ec"
+
+[[package]]
+name = "moto-sys"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe9ac13a36609f3b2055f944aec43be659be8e4946399530dfb466b21d8fe084"
+dependencies = [
+ "moto-rt",
+]
 
 [[package]]
 name = "motor-gix"
