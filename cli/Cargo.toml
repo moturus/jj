@@ -115,7 +115,7 @@ unicode-width = { workspace = true }
 percent-encoding = { workspace = true }
 
 [target.'cfg(target_os = "motor")'.dependencies]
-moto-sys = "0.4"
+moto-sys = "0.5"
 
 [target.'cfg(not(target_os = "motor"))'.dependencies]
 mimalloc = { workspace = true }
